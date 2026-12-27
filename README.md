@@ -1,35 +1,58 @@
-# Auto-restart `gamer` Lightning AI Studio for free 24/7
+# gamer-24-7 — Free Lightning AI Studio Auto-Restart
 
-Lightning AI Free provides **one CPU Studio 24/7 at no cost**, but the session must be **restarted every 4 hours** and idle Studios sleep after 10 minutes. Lightning has no built-in external scheduler for that restart, so use GitHub Actions (free, no credit card) to stop/start `gamer` on a schedule.
+GitHub Actions workflow that restarts a Lightning AI CPU Studio every 4 hours so it stays within the Lightning Free 4-hour Studio session limit.
 
-## 1. Give the API key permission to start `gamer`
+## Working configuration (tested)
 
-The existing `LIGHTNING_API_KEY` belongs to the service account `Gamer`. In the `gamer` Studio UI, open **Share Studio** and enable **Allow anyone in the teamspace to access** (or equivalent "Share Studio access"). This lets the teamspace service account start/stop `gamer`.
+- **Lightning account:** `rolex7642938`
+- **Organization:** `rolex7642938-org`
+- **Teamspace:** `default-project`
+- **Studio:** `gamer-24-7`
+- **Machine:** `CPU`
+- **Workflow schedule:** `15 */4 * * *` (every 4 hours at `:15` UTC)
+- **Workflow file:** `.github/workflows/restart-gamer.yml`
 
-Without sharing, the API returns: `403 private Studio access is required`.
+## Required GitHub secret
 
-## 2. Create the GitHub Actions workflow
-
-Copy `.github/workflows/restart-gamer.yml` into a GitHub repository at `.github/workflows/restart-gamer.yml`. It stops `gamer` if running, waits until `Stopped`, starts it on `CPU`, and waits for `Running`.
-
-Add this repository secret:
+Add this repository secret under **Settings → Secrets and variables → Actions**:
 
 | Secret | Value |
 | --- | --- |
-| `LIGHTNING_API_KEY` | Your Lightning AI API key (`lit_sa_...`) |
+| `LIGHTNING_LOGIN_JSON` | Full contents of `~/.lightning/login.json` from the signed-in `rolex7642938` Lightning CLI login |
 
-The workflow defaults to:
+The workflow writes this to `$HOME/.lightning/login.json` inside the GitHub runner and uses the Lightning SDK to stop and start the Studio.
 
-- Studio: `gamer`
-- Teamspace: `vishalrj1022-org/default-project`
-- Machine: `CPU`
-- Cron: `15 */4 * * *` (every 4 hours at :15 UTC)
+> **Expiry:** the Lightning CLI login is valid for up to 7 days. When it expires, run `lightning login` again in the Studio terminal and update the `LIGHTNING_LOGIN_JSON` secret with the new `~/.lightning/login.json` file contents.
 
-For a safety margin against GitHub Actions cron delays, change the cron to `15 */3 * * *` (every 3 hours). Run the workflow once with **Run workflow** to align `gamer`'s 4-hour clock to the schedule before relying on the cron.
+## Manual test / restart
 
-## 3. Auto-start OpenCode Web and prevent idle sleep inside `gamer`
+Run the workflow manually with **Actions → Restart gamer Studio for free 4-hour window → Run workflow**.
 
-Copy `gamer-on_start.sh` to `~/.lightning_studio/on_start.sh` in the `gamer` Studio and make it executable:
+The workflow:
+1. Installs the latest `lightning-sdk`.
+2. Restores the owner login file from `LIGHTNING_LOGIN_JSON`.
+3. Reads Studio status.
+4. Stops the Studio if it is running.
+5. Starts it on `CPU` and waits for `Running`.
+
+### Verified test runs
+
+- Start from stopped: **success** (`Stopped` → `Running`)
+- Full restart: **success** (`Running` → `Stopped` → `Running`)
+
+Run URLs:
+- https://github.com/g72713752-ux/gamer-studio-keepalive/actions/runs/52111724552
+- https://github.com/g72713752-ux/gamer-studio-keepalive/actions/runs/52111964668
+
+## Optional: auto-start OpenCode Web inside the Studio
+
+After each restart, running processes are preserved only if configured through Lightning's on-start action. Copy `gamer-on_start.sh` to:
+
+```text
+~/.lightning_studio/on_start.sh
+```
+
+inside `gamer-24-7`, then make it executable:
 
 ```bash
 mkdir -p ~/.lightning_studio
@@ -37,11 +60,10 @@ cp gamer-on_start.sh ~/.lightning_studio/on_start.sh
 chmod +x ~/.lightning_studio/on_start.sh
 ```
 
-Lightning runs `on_start.sh` on every Studio start, so OpenCode Web returns after each 4-hour restart. The script also runs a lightweight keepalive every 4 minutes to stay under the free 10-minute idle-sleep timeout.
+This starts `opencode web --hostname 0.0.0.0 --port 7860` and runs a lightweight keepalive loop so Lightning Free does not sleep the Studio after 10 minutes of inactivity.
 
 ## Notes
 
-- Keep `gamer` as the only running CPU Studio. Only one CPU Studio is free at a time; a second running CPU Studio requires paid credits.
-- This uses GitHub Actions on `ubuntu-latest` (free minutes; no credit card) and Lightning Free compute. Do not switch `gamer` to paid hardware or `Always on`; those require Pro/credits.
-- GitHub Actions cron runs in UTC and can be delayed by a few minutes under load, so the 4-hour limit is safer with a 3-hour schedule or a 1-hour safety margin.
-- If the workflow errors with `insufficient balance`, make sure no other Studio (e.g. `scratch-studio-devbox`) is running and that `gamer` is stopped before starting it on CPU.
+- Keep only one CPU Studio running in the account; only one CPU Studio is free at a time.
+- Do not enable paid hardware or “Always on”.
+- The unused old `vishalrj1022-org` workflow secret `LIGHTNING_API_KEY` is not used by this workflow.
