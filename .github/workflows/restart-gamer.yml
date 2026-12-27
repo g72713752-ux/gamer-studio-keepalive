@@ -10,7 +10,7 @@ on:
       studio_name:
         description: "Studio to restart"
         required: true
-        default: "gamer"
+        default: "gamer-24-7"
         type: string
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
           LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
           LIGHTNING_TEAMSPACE: vishalrj1022-org/default-project
           LIGHTNING_ORG: vishalrj1022-org
-          STUDIO_NAME: ${{ inputs.studio_name || 'gamer' }}
+          STUDIO_NAME: ${{ inputs.studio_name || 'gamer-24-7' }}
           STUDIO_MACHINE: CPU
         run: |
           python - <<'PY'
