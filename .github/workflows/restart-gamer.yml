@@ -1,0 +1,76 @@
+name: Restart gamer Studio for free 4-hour window
+
+on:
+  schedule:
+    # Every 4 hours at :15 UTC. If GitHub Actions scheduling delays push you
+    # close to the 4-hour free limit, change to: "15 */3 * * *".
+    - cron: "15 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lightning-gamer-restart
+  cancel-in-progress: false
+
+jobs:
+  restart-gamer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Lightning SDK
+        run: python -m pip install --upgrade lightning-sdk
+
+      - name: Restart gamer Studio on CPU
+        env:
+          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
+          LIGHTNING_TEAMSPACE: vishalrj1022-org/default-project
+          LIGHTNING_ORG: vishalrj1022-org
+          STUDIO_NAME: gamer
+          STUDIO_MACHINE: CPU
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          import warnings
+
+          warnings.filterwarnings("ignore")
+          from lightning_sdk import Status, Studio
+
+          name = os.environ["STUDIO_NAME"]
+          teamspace = os.environ["LIGHTNING_TEAMSPACE"]
+          machine = os.environ.get("STUDIO_MACHINE", "CPU")
+
+          studio = Studio(name=name, teamspace=teamspace, create_ok=False)
+          print(f"[before] {name}: status={studio.status}", flush=True)
+
+          # Lightning Free: one CPU Studio is free 24/7 but its session must be
+          # restarted every 4 hours. Stopping then starting resets that window.
+          if studio.status == Status.Running:
+              print(f"Stopping {name} to reset the free 4-hour window...", flush=True)
+              studio.stop()
+
+          deadline = time.time() + 600
+          while studio.status not in (Status.Stopped, Status.NotCreated, Status.Failed) and time.time() < deadline:
+              time.sleep(5)
+
+          if studio.status not in (Status.Stopped, Status.NotCreated, Status.Failed):
+              raise SystemExit(f"{name} did not stop in time (status={studio.status})")
+
+          print(f"Starting {name} on {machine}...", flush=True)
+          studio.start(machine=machine)
+
+          deadline = time.time() + 600
+          while studio.status != Status.Running and time.time() < deadline:
+              time.sleep(5)
+
+          print(f"[after] {name}: status={studio.status}", flush=True)
+          if studio.status != Status.Running:
+              raise SystemExit(f"{name} failed to reach Running (status={studio.status})")
+          PY
