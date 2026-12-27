@@ -33,11 +33,18 @@ jobs:
       - name: Install Lightning SDK
         run: python -m pip install --upgrade lightning-sdk
 
+      - name: Configure Lightning owner login
+        env:
+          LIGHTNING_LOGIN_JSON: ${{ secrets.LIGHTNING_LOGIN_JSON }}
+        run: |
+          mkdir -p "$HOME/.lightning"
+          printf '%s' "$LIGHTNING_LOGIN_JSON" > "$HOME/.lightning/login.json"
+          chmod 600 "$HOME/.lightning/login.json"
+
       - name: Restart gamer Studio on CPU
         env:
-          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
-          LIGHTNING_TEAMSPACE: vishalrj1022-org/default-project
-          LIGHTNING_ORG: vishalrj1022-org
+          LIGHTNING_TEAMSPACE: rolex7642938-org/default-project
+          LIGHTNING_ORG: rolex7642938-org
           STUDIO_NAME: ${{ inputs.studio_name || 'gamer-24-7' }}
           STUDIO_MACHINE: CPU
         run: |
