@@ -6,6 +6,12 @@ on:
     # close to the 4-hour free limit, change to: "15 */3 * * *".
     - cron: "15 */4 * * *"
   workflow_dispatch:
+    inputs:
+      studio_name:
+        description: "Studio to restart"
+        required: true
+        default: "gamer"
+        type: string
 
 permissions:
   contents: read
@@ -32,7 +38,7 @@ jobs:
           LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
           LIGHTNING_TEAMSPACE: vishalrj1022-org/default-project
           LIGHTNING_ORG: vishalrj1022-org
-          STUDIO_NAME: gamer
+          STUDIO_NAME: ${{ inputs.studio_name || 'gamer' }}
           STUDIO_MACHINE: CPU
         run: |
           python - <<'PY'
