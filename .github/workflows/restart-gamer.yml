@@ -24,8 +24,6 @@ jobs:
   restart-gamer:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      LIGHTNING_LOGIN_FILE: /home/runner/.lightning/login.json
     steps:
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -43,8 +41,10 @@ jobs:
           restore-keys: |
             lightning-login-
 
-      - name: Select newest Lightning login
+      - name: Configure Lightning authentication
+        id: auth
         env:
+          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
           LIGHTNING_LOGIN_JSON: ${{ secrets.LIGHTNING_LOGIN_JSON }}
         run: |
           python3 - <<'PY'
@@ -52,14 +52,41 @@ jobs:
           import os
           from pathlib import Path
 
+          api_key = (os.environ.get("LIGHTNING_API_KEY") or "").strip()
+          login_raw = (os.environ.get("LIGHTNING_LOGIN_JSON") or "").strip()
+
+          # Support the service-account key whether it was stored under
+          # LIGHTNING_API_KEY or accidentally under LIGHTNING_LOGIN_JSON.
+          if not api_key and login_raw.startswith("lit_sa_"):
+              api_key = login_raw
+
+          output = Path(os.environ["GITHUB_OUTPUT"])
+
+          if api_key:
+              if not api_key.startswith("lit_sa_"):
+                  raise SystemExit("LIGHTNING_API_KEY is not a Lightning service-account key (expected lit_sa_...)")
+              with open(os.environ["GITHUB_ENV"], "a") as fh:
+                  fh.write(f"LIGHTNING_API_KEY={api_key}\n")
+              login_path = Path("/home/runner/.lightning/login.json")
+              if login_path.exists():
+                  login_path.unlink()
+              with open(output, "a") as fh:
+                  fh.write("login_mode=false\n")
+              print("Using Lightning service-account key", flush=True)
+              raise SystemExit(0)
+
+          if not login_raw:
+              raise SystemExit("Missing Lightning credentials: set LIGHTNING_API_KEY (lit_sa_ service-account key) or LIGHTNING_LOGIN_JSON (login JSON)")
+
+          try:
+              secret = json.loads(login_raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(
+                  "LIGHTNING_LOGIN_JSON is neither a valid JSON login nor a lit_sa_ service-account key: " + str(exc)
+              )
+
           path = Path("/home/runner/.lightning/login.json")
           path.parent.mkdir(parents=True, exist_ok=True)
-
-          secret_raw = (os.environ.get("LIGHTNING_LOGIN_JSON") or "").strip()
-          if not secret_raw:
-              raise SystemExit("Missing GitHub secret LIGHTNING_LOGIN_JSON")
-          secret = json.loads(secret_raw)
-
           cached = None
           if path.exists():
               try:
@@ -76,6 +103,8 @@ jobs:
           chosen = secret if cached is None or rank(secret) >= rank(cached) else cached
           path.write_text(json.dumps(chosen))
           os.chmod(path, 0o600)
+          with open(output, "a") as fh:
+              fh.write("login_mode=true\n")
           print("Using", "secret" if chosen is secret else "cached", "Lightning login", flush=True)
           PY
 
@@ -127,7 +156,7 @@ jobs:
           PY
 
       - name: Save refreshed Lightning login
-        if: always()
+        if: always() && steps.auth.outputs.login_mode == 'true'
         uses: actions/cache/save@v4
         with:
           path: /home/runner/.lightning/login.json
