@@ -1,10 +1,10 @@
-name: Restart gamer Studio for free 4-hour window
+name: Restart gamer Studio every hour
 
 on:
   schedule:
-    # Every 4 hours at :15 UTC. If GitHub Actions scheduling delays push you
-    # close to the 4-hour free limit, change to: "15 */3 * * *".
-    - cron: "15 */4 * * *"
+    # Every hour at :15 UTC. Keeps the free CPU Studio well inside the
+    # Lightning Free 4-hour session limit.
+    - cron: "15 * * * *"
   workflow_dispatch:
     inputs:
       studio_name:
@@ -24,6 +24,8 @@ jobs:
   restart-gamer:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      LIGHTNING_LOGIN_FILE: /home/runner/.lightning/login.json
     steps:
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -33,13 +35,49 @@ jobs:
       - name: Install Lightning SDK
         run: python -m pip install --upgrade lightning-sdk
 
-      - name: Configure Lightning owner login
+      - name: Restore rotated Lightning login
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.lightning/login.json
+          key: lightning-login-${{ github.run_id }}
+          restore-keys: |
+            lightning-login-
+
+      - name: Select newest Lightning login
         env:
           LIGHTNING_LOGIN_JSON: ${{ secrets.LIGHTNING_LOGIN_JSON }}
         run: |
-          mkdir -p "$HOME/.lightning"
-          printf '%s' "$LIGHTNING_LOGIN_JSON" > "$HOME/.lightning/login.json"
-          chmod 600 "$HOME/.lightning/login.json"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("/home/runner/.lightning/login.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+
+          secret_raw = (os.environ.get("LIGHTNING_LOGIN_JSON") or "").strip()
+          if not secret_raw:
+              raise SystemExit("Missing GitHub secret LIGHTNING_LOGIN_JSON")
+          secret = json.loads(secret_raw)
+
+          cached = None
+          if path.exists():
+              try:
+                  cached = json.loads(path.read_text())
+              except Exception:
+                  cached = None
+
+          def rank(data):
+              return (
+                  float(data.get("refresh_expires_at") or 0),
+                  float(data.get("access_expires_at") or 0),
+              )
+
+          chosen = secret if cached is None or rank(secret) >= rank(cached) else cached
+          path.write_text(json.dumps(chosen))
+          os.chmod(path, 0o600)
+          print("Using", "secret" if chosen is secret else "cached", "Lightning login", flush=True)
+          PY
 
       - name: Restart gamer Studio on CPU
         env:
@@ -64,9 +102,9 @@ jobs:
           print(f"[before] {name}: status={studio.status}", flush=True)
 
           # Lightning Free: one CPU Studio is free 24/7 but its session must be
-          # restarted every 4 hours. Stopping then starting resets that window.
+          # restarted every 4 hours. Hourly restarts keep it safely inside that limit.
           if studio.status == Status.Running:
-              print(f"Stopping {name} to reset the free 4-hour window...", flush=True)
+              print(f"Stopping {name} to reset the free session window...", flush=True)
               studio.stop()
 
           deadline = time.time() + 600
@@ -87,3 +125,10 @@ jobs:
           if studio.status != Status.Running:
               raise SystemExit(f"{name} failed to reach Running (status={studio.status})")
           PY
+
+      - name: Save refreshed Lightning login
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.lightning/login.json
+          key: lightning-login-${{ github.run_id }}
