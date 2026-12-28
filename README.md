@@ -24,11 +24,11 @@ Add under **Settings → Secrets and variables → Actions**:
 The workflow:
 1. Restores the most recent rotated Lightning login from GitHub Actions cache.
 2. Compares the cached login with the `LIGHTNING_LOGIN_JSON` secret and uses whichever has the later expiry.
-3. Refreshes/rotates the Lightning login during the run.
+3. Allows the Lightning SDK to refresh/rotate the token when needed. Lightning refresh tokens rotate and **slide the refresh expiry forward**, so hourly runs keep the login alive indefinitely.
 4. Saves the rotated login back to GitHub Actions cache for the next hourly run.
 5. Stops `gamer-24-7` if running, starts it on `CPU`, and waits for `Running`.
 
-> **Login expiry:** If the Lightning login itself expires, run `lightning login` again as `rolex7642938` and update the `LIGHTNING_LOGIN_JSON` secret with the new `~/.lightning/login.json`. The cache comparison automatically switches to the newer secret token.
+> **No ongoing secret rotation needed:** The `LIGHTNING_LOGIN_JSON` secret is only the initial bootstrap login. After the first refresh, the rotated token lives in the GitHub Actions cache and is preferred over the stale secret automatically. Only update the secret if the Actions cache is cleared or the login is revoked.
 
 ## Manual test / restart
 
