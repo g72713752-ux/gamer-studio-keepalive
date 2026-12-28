@@ -10,7 +10,7 @@ on:
       studio_name:
         description: "Studio to restart"
         required: true
-        default: "gamer-24-7-sa"
+        default: "gamer-24-7"
         type: string
 
 permissions:
@@ -112,7 +112,7 @@ jobs:
         env:
           LIGHTNING_TEAMSPACE: rolex7642938-org/default-project
           LIGHTNING_ORG: rolex7642938-org
-          STUDIO_NAME: ${{ inputs.studio_name || 'gamer-24-7-sa' }}
+          STUDIO_NAME: ${{ inputs.studio_name || 'gamer-24-7' }}
           STUDIO_MACHINE: CPU
         run: |
           python - <<'PY'
@@ -127,13 +127,7 @@ jobs:
           teamspace = os.environ["LIGHTNING_TEAMSPACE"]
           machine = os.environ.get("STUDIO_MACHINE", "CPU")
 
-          try:
-              studio = Studio(name=name, teamspace=teamspace)
-          except Exception as exc:
-              print(f"{name} not found ({type(exc).__name__}: {exc}); creating a Studio owned by the service account...", flush=True)
-              studio = Studio.create(name=name, teamspace=teamspace)
-              print(f"Created Studio {name} (id={studio.id})", flush=True)
-
+          studio = Studio(name=name, teamspace=teamspace)
           print(f"[before] {name}: status={studio.status}", flush=True)
 
           # Lightning Free: one CPU Studio is free 24/7 but its session must be
