@@ -1,0 +1,10 @@
+name: Dispatch smoke target
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ok:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "GITHUB_TOKEN workflow_dispatch works"
