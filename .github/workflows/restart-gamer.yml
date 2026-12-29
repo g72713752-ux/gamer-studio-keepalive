@@ -2,8 +2,8 @@ name: Restart gamer Studio every hour
 
 on:
   schedule:
-    # Every hour at :15 UTC. Keeps the free CPU Studio well inside the
-    # Lightning Free 4-hour session limit.
+    # Safety-net only: GitHub cron on small public repos can be 6-8h late.
+    # The workflow also re-dispatches itself every hour via schedule-next.
     - cron: "15 * * * *"
   workflow_dispatch:
     inputs:
@@ -12,9 +12,23 @@ on:
         required: true
         default: "gamer-24-7"
         type: string
+      bootstrap_only:
+        description: "Skip restarting now and only start the hourly chain"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      sleep_seconds:
+        description: "Delay before dispatching the next hourly run"
+        required: false
+        default: "3300"
+        type: string
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: lightning-gamer-restart
@@ -22,6 +36,7 @@ concurrency:
 
 jobs:
   restart-gamer:
+    if: ${{ github.event.inputs.bootstrap_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -55,8 +70,6 @@ jobs:
           api_key = (os.environ.get("LIGHTNING_API_KEY") or "").strip()
           login_raw = (os.environ.get("LIGHTNING_LOGIN_JSON") or "").strip()
 
-          # Support the service-account key whether it was stored under
-          # LIGHTNING_API_KEY or accidentally under LIGHTNING_LOGIN_JSON.
           if not api_key and login_raw.startswith("lit_sa_"):
               api_key = login_raw
 
@@ -112,7 +125,7 @@ jobs:
         env:
           LIGHTNING_TEAMSPACE: rolex7642938-org/default-project
           LIGHTNING_ORG: rolex7642938-org
-          STUDIO_NAME: ${{ inputs.studio_name || 'gamer-24-7' }}
+          STUDIO_NAME: ${{ github.event.inputs.studio_name || 'gamer-24-7' }}
           STUDIO_MACHINE: CPU
         run: |
           python - <<'PY'
@@ -161,3 +174,40 @@ jobs:
         with:
           path: /home/runner/.lightning/login.json
           key: lightning-login-${{ github.run_id }}
+
+  schedule-next:
+    needs: restart-gamer
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STUDIO_NAME: ${{ github.event.inputs.studio_name || 'gamer-24-7' }}
+      SLEEP_SECONDS: ${{ github.event.inputs.sleep_seconds || '3300' }}
+    steps:
+      - name: Wait for next hourly slot
+        run: |
+          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next hourly run"
+          sleep "${SLEEP_SECONDS}"
+
+      - name: Dispatch next hourly run
+        run: |
+          python3 -c 'import json, os; print(json.dumps({"ref": "main", "inputs": {"studio_name": os.environ["STUDIO_NAME"], "bootstrap_only": "false", "sleep_seconds": os.environ["SLEEP_SECONDS"]}}))' > /tmp/dispatch-body.json
+          for attempt in 1 2 3 4 5; do
+            status=$(curl -sS -o /tmp/dispatch-response.txt -w '%{http_code}' \
+              -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              --data @/tmp/dispatch-body.json \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/restart-gamer.yml/dispatches")
+            echo "Dispatch attempt ${attempt}: HTTP ${status}"
+            if [ "${status}" = "204" ] || [ "${status}" = "200" ]; then
+              echo "Next hourly run dispatched successfully"
+              exit 0
+            fi
+            cat /tmp/dispatch-response.txt || true
+            sleep 20
+          done
+          echo "Failed to dispatch next hourly run"
+          exit 1
