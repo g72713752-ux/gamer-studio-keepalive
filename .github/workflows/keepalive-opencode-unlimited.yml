@@ -1,0 +1,211 @@
+name: Keep opencode-unlimited Studio running every 30 minutes
+
+on:
+  schedule:
+    # Safety-net only: GitHub cron on small public repos can be many hours late.
+    - cron: "5,35 * * * *"
+  workflow_dispatch:
+    inputs:
+      studio_name:
+        description: "Studio to check/start"
+        required: true
+        default: "opencode-unlimited"
+        type: string
+      bootstrap_only:
+        description: "Skip checking now and only start the 30-minute chain"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      sleep_seconds:
+        description: "Delay before dispatching the next run"
+        required: false
+        default: "1500"
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: lightning-opencode-unlimited-keepalive
+  cancel-in-progress: false
+
+jobs:
+  check-studio:
+    if: ${{ github.event.inputs.bootstrap_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Lightning SDK
+        run: python -m pip install --upgrade lightning-sdk
+
+      - name: Restore rotated Lightning login
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.lightning/login.json
+          key: lightning-login-ladua-${{ github.run_id }}
+          restore-keys: |
+            lightning-login-ladua-
+
+      - name: Configure Lightning authentication
+        id: auth
+        env:
+          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY_LADUA }}
+          LIGHTNING_LOGIN_JSON: ${{ secrets.LIGHTNING_LOGIN_JSON_LADUA }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          api_key = (os.environ.get("LIGHTNING_API_KEY") or "").strip()
+          login_raw = (os.environ.get("LIGHTNING_LOGIN_JSON") or "").strip()
+          if not api_key and login_raw.startswith("lit_sa_"):
+              api_key = login_raw
+
+          output = Path(os.environ["GITHUB_OUTPUT"])
+
+          if api_key:
+              if not api_key.startswith("lit_sa_"):
+                  raise SystemExit("LIGHTNING_API_KEY is not a Lightning service-account key (expected lit_sa_...)")
+              with open(os.environ["GITHUB_ENV"], "a") as fh:
+                  fh.write(f"LIGHTNING_API_KEY={api_key}\n")
+              login_path = Path("/home/runner/.lightning/login.json")
+              if login_path.exists():
+                  login_path.unlink()
+              with open(output, "a") as fh:
+                  fh.write("login_mode=false\n")
+              print("Using Lightning service-account key", flush=True)
+              raise SystemExit(0)
+
+          if not login_raw:
+              raise SystemExit("Missing Lightning credentials: set LIGHTNING_LOGIN_JSON_LADUA (login JSON) or LIGHTNING_API_KEY_LADUA (lit_sa_ service-account key)")
+
+          try:
+              secret = json.loads(login_raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit("LIGHTNING_LOGIN_JSON_LADUA is not a valid JSON login: " + str(exc))
+
+          path = Path("/home/runner/.lightning/login.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          cached = None
+          if path.exists():
+              try:
+                  cached = json.loads(path.read_text())
+              except Exception:
+                  cached = None
+
+          def rank(data):
+              return (
+                  float(data.get("refresh_expires_at") or 0),
+                  float(data.get("access_expires_at") or 0),
+              )
+
+          chosen = secret if cached is None or rank(secret) >= rank(cached) else cached
+          path.write_text(json.dumps(chosen))
+          os.chmod(path, 0o600)
+          with open(output, "a") as fh:
+              fh.write("login_mode=true\n")
+          print("Using", "secret" if chosen is secret else "cached", "Lightning login", flush=True)
+          PY
+
+      - name: Check and start opencode-unlimited only if stopped
+        env:
+          LIGHTNING_TEAMSPACE: ladua281-org/general
+          LIGHTNING_ORG: ladua281-org
+          STUDIO_NAME: ${{ github.event.inputs.studio_name || 'opencode-unlimited' }}
+          STUDIO_MACHINE: CPU
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          import warnings
+
+          warnings.filterwarnings("ignore")
+          from lightning_sdk import Status, Studio
+
+          name = os.environ["STUDIO_NAME"]
+          teamspace = os.environ["LIGHTNING_TEAMSPACE"]
+          machine = os.environ.get("STUDIO_MACHINE", "CPU")
+
+          studio = Studio(name=name, teamspace=teamspace)
+          print(f"[before] {name}: status={studio.status}", flush=True)
+
+          # Keepalive: never stop a running Studio.
+          if studio.status == Status.Running:
+              print(f"{name} is already running; leaving it untouched.", flush=True)
+          else:
+              deadline = time.time() + 600
+              while studio.status in (Status.Stopping, Status.Pending) and time.time() < deadline:
+                  time.sleep(5)
+
+              if studio.status == Status.Running:
+                  print(f"{name} is already running; leaving it untouched.", flush=True)
+              elif studio.status in (Status.Stopped, Status.NotCreated, Status.Failed):
+                  print(f"Starting {name} on {machine}...", flush=True)
+                  studio.start(machine=machine)
+
+                  deadline = time.time() + 600
+                  while studio.status != Status.Running and time.time() < deadline:
+                      time.sleep(5)
+
+                  print(f"[after] {name}: status={studio.status}", flush=True)
+                  if studio.status != Status.Running:
+                      raise SystemExit(f"{name} failed to reach Running (status={studio.status})")
+              else:
+                  raise SystemExit(f"{name} is in unexpected state {studio.status}; not stopping or starting it")
+
+          print(f"[final] {name}: status={studio.status}", flush=True)
+          PY
+
+      - name: Save refreshed Lightning login
+        if: always() && steps.auth.outputs.login_mode == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.lightning/login.json
+          key: lightning-login-ladua-${{ github.run_id }}
+
+  schedule-next:
+    needs: check-studio
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STUDIO_NAME: ${{ github.event.inputs.studio_name || 'opencode-unlimited' }}
+      SLEEP_SECONDS: "1500"
+    steps:
+      - name: Wait for next 30-minute slot
+        run: |
+          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next run"
+          sleep "${SLEEP_SECONDS}"
+
+      - name: Dispatch next 30-minute run
+        run: |
+          python3 -c 'import json, os; print(json.dumps({"ref": "main", "inputs": {"studio_name": os.environ["STUDIO_NAME"], "bootstrap_only": "false", "sleep_seconds": os.environ["SLEEP_SECONDS"]}}))' > /tmp/dispatch-body.json
+          for attempt in 1 2 3 4 5; do
+            status=$(curl -sS -o /tmp/dispatch-response.txt -w '%{http_code}' \
+              -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              --data @/tmp/dispatch-body.json \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/keepalive-opencode-unlimited.yml/dispatches")
+            echo "Dispatch attempt ${attempt}: HTTP ${status}"
+            if [ "${status}" = "204" ] || [ "${status}" = "200" ]; then
+              echo "Next 30-minute run dispatched successfully"
+              exit 0
+            fi
+            cat /tmp/dispatch-response.txt || true
+            sleep 20
+          done
+          echo "Failed to dispatch next 30-minute run"
+          exit 1
