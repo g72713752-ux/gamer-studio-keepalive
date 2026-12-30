@@ -1,0 +1,134 @@
+name: Keep old gamer Studio running every hour
+
+on:
+  schedule:
+    # Safety-net only: GitHub cron can be many hours late on small public repos.
+    - cron: "20 * * * *"
+  workflow_dispatch:
+    inputs:
+      studio_name:
+        description: "Studio to check/start"
+        required: true
+        default: "gamer"
+        type: string
+      bootstrap_only:
+        description: "Skip checking now and only start the hourly chain"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      sleep_seconds:
+        description: "Delay before dispatching the next hourly run"
+        required: false
+        default: "3300"
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: lightning-old-gamer-keepalive
+  cancel-in-progress: false
+
+jobs:
+  check-gamer:
+    if: ${{ github.event.inputs.bootstrap_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Lightning SDK
+        run: python -m pip install --upgrade lightning-sdk
+
+      - name: Check and start gamer only if stopped
+        env:
+          LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY_OLD_GAMER }}
+          LIGHTNING_TEAMSPACE: vishalrj1022-org/default-project
+          STUDIO_NAME: ${{ github.event.inputs.studio_name || 'gamer' }}
+          STUDIO_MACHINE: CPU
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          import warnings
+
+          warnings.filterwarnings("ignore")
+          from lightning_sdk import Status, Studio
+
+          name = os.environ["STUDIO_NAME"]
+          teamspace = os.environ["LIGHTNING_TEAMSPACE"]
+          machine = os.environ.get("STUDIO_MACHINE", "CPU")
+
+          studio = Studio(name=name, teamspace=teamspace)
+          print(f"[before] {name}: status={studio.status}", flush=True)
+
+          # Hourly keepalive: never stop a running Studio.
+          if studio.status == Status.Running:
+              print(f"{name} is already running; leaving it untouched.", flush=True)
+          else:
+              deadline = time.time() + 600
+              while studio.status in (Status.Stopping, Status.Pending) and time.time() < deadline:
+                  time.sleep(5)
+
+              if studio.status == Status.Running:
+                  print(f"{name} is already running; leaving it untouched.", flush=True)
+              elif studio.status in (Status.Stopped, Status.NotCreated, Status.Failed):
+                  print(f"Starting {name} on {machine}...", flush=True)
+                  studio.start(machine=machine)
+
+                  deadline = time.time() + 600
+                  while studio.status != Status.Running and time.time() < deadline:
+                      time.sleep(5)
+
+                  print(f"[after] {name}: status={studio.status}", flush=True)
+                  if studio.status != Status.Running:
+                      raise SystemExit(f"{name} failed to reach Running (status={studio.status})")
+              else:
+                  raise SystemExit(f"{name} is in unexpected state {studio.status}; not stopping or starting it")
+
+          print(f"[final] {name}: status={studio.status}", flush=True)
+          PY
+
+  schedule-next:
+    needs: check-gamer
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STUDIO_NAME: ${{ github.event.inputs.studio_name || 'gamer' }}
+      SLEEP_SECONDS: ${{ github.event.inputs.sleep_seconds || '3300' }}
+    steps:
+      - name: Wait for next hourly slot
+        run: |
+          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next hourly run"
+          sleep "${SLEEP_SECONDS}"
+
+      - name: Dispatch next hourly run
+        run: |
+          python3 -c 'import json, os; print(json.dumps({"ref": "main", "inputs": {"studio_name": os.environ["STUDIO_NAME"], "bootstrap_only": "false", "sleep_seconds": os.environ["SLEEP_SECONDS"]}}))' > /tmp/dispatch-body.json
+          for attempt in 1 2 3 4 5; do
+            status=$(curl -sS -o /tmp/dispatch-response.txt -w '%{http_code}' \
+              -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              --data @/tmp/dispatch-body.json \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/keepalive-gamer-main.yml/dispatches")
+            echo "Dispatch attempt ${attempt}: HTTP ${status}"
+            if [ "${status}" = "204" ] || [ "${status}" = "200" ]; then
+              echo "Next hourly run dispatched successfully"
+              exit 0
+            fi
+            cat /tmp/dispatch-response.txt || true
+            sleep 20
+          done
+          echo "Failed to dispatch next hourly run"
+          exit 1
