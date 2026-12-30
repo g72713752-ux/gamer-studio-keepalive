@@ -1,10 +1,10 @@
-name: Restart gamer Studio every hour
+name: gamer-24-7 Studio keepalive every 30 minutes
 
 on:
   schedule:
     # Safety-net only: GitHub cron on small public repos can be 6-8h late.
-    # The workflow also re-dispatches itself every hour via schedule-next.
-    - cron: "15 * * * *"
+    # The workflow also re-dispatches itself every 30 minutes via schedule-next.
+    - cron: "15,45 * * * *"
   workflow_dispatch:
     inputs:
       studio_name:
@@ -21,9 +21,9 @@ on:
           - "false"
           - "true"
       sleep_seconds:
-        description: "Delay before dispatching the next hourly run"
+        description: "Delay before dispatching the next 30-minute run"
         required: false
-        default: "3300"
+        default: "1500"
         type: string
 
 permissions:
@@ -145,7 +145,7 @@ jobs:
 
           # Hourly safety check: NEVER stop a running Studio.
           # If the Studio is stopped, start it. If it is already running,
-          # leave it untouched and check again on the next hourly run.
+          # leave it untouched and check again on the next 30-minute run.
           if studio.status == Status.Running:
               print(f"{name} is already running; leaving it untouched.", flush=True)
           else:
@@ -184,18 +184,18 @@ jobs:
     needs: restart-gamer
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       STUDIO_NAME: ${{ github.event.inputs.studio_name || 'gamer-24-7' }}
-      SLEEP_SECONDS: ${{ github.event.inputs.sleep_seconds || '3300' }}
+      SLEEP_SECONDS: "1500"
     steps:
-      - name: Wait for next hourly slot
+      - name: Wait for next 30-minute slot
         run: |
-          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next hourly run"
+          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next 30-minute run"
           sleep "${SLEEP_SECONDS}"
 
-      - name: Dispatch next hourly run
+      - name: Dispatch next 30-minute run
         run: |
           python3 -c 'import json, os; print(json.dumps({"ref": "main", "inputs": {"studio_name": os.environ["STUDIO_NAME"], "bootstrap_only": "false", "sleep_seconds": os.environ["SLEEP_SECONDS"]}}))' > /tmp/dispatch-body.json
           for attempt in 1 2 3 4 5; do
@@ -208,11 +208,11 @@ jobs:
               "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/restart-gamer.yml/dispatches")
             echo "Dispatch attempt ${attempt}: HTTP ${status}"
             if [ "${status}" = "204" ] || [ "${status}" = "200" ]; then
-              echo "Next hourly run dispatched successfully"
+              echo "Next 30-minute run dispatched successfully"
               exit 0
             fi
             cat /tmp/dispatch-response.txt || true
             sleep 20
           done
-          echo "Failed to dispatch next hourly run"
+          echo "Failed to dispatch next 30-minute run"
           exit 1
