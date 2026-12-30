@@ -143,29 +143,34 @@ jobs:
           studio = Studio(name=name, teamspace=teamspace)
           print(f"[before] {name}: status={studio.status}", flush=True)
 
-          # Lightning Free: one CPU Studio is free 24/7 but its session must be
-          # restarted every 4 hours. Hourly restarts keep it safely inside that limit.
+          # Hourly safety check: NEVER stop a running Studio.
+          # If the Studio is stopped, start it. If it is already running,
+          # leave it untouched and check again on the next hourly run.
           if studio.status == Status.Running:
-              print(f"Stopping {name} to reset the free session window...", flush=True)
-              studio.stop()
+              print(f"{name} is already running; leaving it untouched.", flush=True)
+          else:
+              # Let an in-progress stopping/starting transition settle first.
+              deadline = time.time() + 600
+              while studio.status in (Status.Stopping, Status.Pending) and time.time() < deadline:
+                  time.sleep(5)
 
-          deadline = time.time() + 600
-          while studio.status not in (Status.Stopped, Status.NotCreated, Status.Failed) and time.time() < deadline:
-              time.sleep(5)
+              if studio.status == Status.Running:
+                  print(f"{name} is already running; leaving it untouched.", flush=True)
+              elif studio.status in (Status.Stopped, Status.NotCreated, Status.Failed):
+                  print(f"Starting {name} on {machine}...", flush=True)
+                  studio.start(machine=machine)
 
-          if studio.status not in (Status.Stopped, Status.NotCreated, Status.Failed):
-              raise SystemExit(f"{name} did not stop in time (status={studio.status})")
+                  deadline = time.time() + 600
+                  while studio.status != Status.Running and time.time() < deadline:
+                      time.sleep(5)
 
-          print(f"Starting {name} on {machine}...", flush=True)
-          studio.start(machine=machine)
+                  print(f"[after] {name}: status={studio.status}", flush=True)
+                  if studio.status != Status.Running:
+                      raise SystemExit(f"{name} failed to reach Running (status={studio.status})")
+              else:
+                  raise SystemExit(f"{name} is in unexpected state {studio.status}; not stopping or starting it")
 
-          deadline = time.time() + 600
-          while studio.status != Status.Running and time.time() < deadline:
-              time.sleep(5)
-
-          print(f"[after] {name}: status={studio.status}", flush=True)
-          if studio.status != Status.Running:
-              raise SystemExit(f"{name} failed to reach Running (status={studio.status})")
+          print(f"[final] {name}: status={studio.status}", flush=True)
           PY
 
       - name: Save refreshed Lightning login
