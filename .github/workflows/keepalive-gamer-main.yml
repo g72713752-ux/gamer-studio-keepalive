@@ -1,9 +1,9 @@
-name: Keep old gamer Studio running every hour
+name: Keep old gamer Studio running every 30 minutes
 
 on:
   schedule:
     # Safety-net only: GitHub cron can be many hours late on small public repos.
-    - cron: "20 * * * *"
+    - cron: "10,40 * * * *"
   workflow_dispatch:
     inputs:
       studio_name:
@@ -20,9 +20,9 @@ on:
           - "false"
           - "true"
       sleep_seconds:
-        description: "Delay before dispatching the next hourly run"
+        description: "Delay before dispatching the next 30-minute run"
         required: false
-        default: "3300"
+        default: "1500"
         type: string
 
 permissions:
@@ -100,18 +100,18 @@ jobs:
     needs: check-gamer
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       STUDIO_NAME: ${{ github.event.inputs.studio_name || 'gamer' }}
-      SLEEP_SECONDS: ${{ github.event.inputs.sleep_seconds || '3300' }}
+      SLEEP_SECONDS: "1500"
     steps:
-      - name: Wait for next hourly slot
+      - name: Wait for next 30-minute slot
         run: |
-          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next hourly run"
+          echo "Sleeping ${SLEEP_SECONDS}s before dispatching the next 30-minute run"
           sleep "${SLEEP_SECONDS}"
 
-      - name: Dispatch next hourly run
+      - name: Dispatch next 30-minute run
         run: |
           python3 -c 'import json, os; print(json.dumps({"ref": "main", "inputs": {"studio_name": os.environ["STUDIO_NAME"], "bootstrap_only": "false", "sleep_seconds": os.environ["SLEEP_SECONDS"]}}))' > /tmp/dispatch-body.json
           for attempt in 1 2 3 4 5; do
@@ -130,5 +130,5 @@ jobs:
             cat /tmp/dispatch-response.txt || true
             sleep 20
           done
-          echo "Failed to dispatch next hourly run"
+          echo "Failed to dispatch next 30-minute run"
           exit 1
